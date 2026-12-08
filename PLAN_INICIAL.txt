@@ -1,0 +1,228 @@
+Bien, deseo iniciar un nuevo proyecto. Se trata de una app no muy compleja para organizar compras cuando voy al mercado de mi zonoa llamado mercofrut.
+Ya planifique un poco con otra ia pero ahora pasaremos a ajustar detalles y empezar a trabajar.
+Me gustaria ver que opinas y que podriamos agregar o mejorar bajo criterios de diseño y funcionalidad.
+Tambien me gustaria que veamos temas de seguridad informatica y rendimiento de la app si es necesario.
+Otra cosa que no queda claro del plan que se estaba trazando es que la app te tendria que permitir crear mapas para recorrer y a partir de ellos crear "runs". Por ejemplo el mercado donde voy yo tiene tres alas grandes que son como pasillos(o calles) largo que van de una punta a la otra y entre ellos hay callecitas que los conectan donde tambien se pone gente a vender. Y a los alrrededores de tinclado por asi decirlo tambien existen puestos. Por lo que me tendria que dejar dibujar ese mapa. Pero si voy a otro mercado me tendria que dejar dibujar otro, con formas distintas.
+Ahora paso a a brindarte el plan que diseñamos con otra ia:
+# Mercado Tracker - Asistente de Compras Mayoristas
+
+Aplicación móvil *offline-first* y API backend para agilizar la prospección de precios, optimización de compras y análisis estadístico en mercados concentradores y mayoristas mediante planos esquemáticos 2D interactivos.
+
+---
+
+## 1. Visión del Producto y Alcance
+
+### Inclusiones (Fase MVP)
+* **Operación Offline-First:** Funcionamiento autónomo total sin conexión a internet dentro del mercado usando SQLite local.
+* **Mapeo Esquemático 2D:** Navegación por plano vectorial (SVG) sin dependencia de GPS ni antenas móviles.
+* **UX de Campo (< 4s por registro):**
+  * Marcado táctil sobre el plano para fijar coordenadas $(x, y)$.
+  * Bottom Sheet con grilla de productos (emojis + etiquetas).
+  * Selector de unidad mayorista (`KG`, `CAJON`, `BOLSA`, `ATADO`, `DOCENA`, `UNIDAD`).
+  * Teclado numérico embebido con atajos rápidos (`00`, `000`, `Borrar`).
+* **Ciclo de Jornada ("Run"):**
+  * Checklist previo de compras planificadas.
+  * Ocultamiento reactivo de pines redundantes al confirmar la compra de un producto.
+  * Consolidación del gasto total del día.
+* **Persistencia y Analítica:**
+  * Sincronización idempotente hacia backend Node.js / PostgreSQL al recuperar red.
+  * Dashboard de KPIs (curva horaria de precios, histórico por producto y disponibilidad estacional).
+* **Compatibilidad Multiplataforma:** Soporte nativo para Android e iOS mediante Expo.
+
+### Exclusiones (Postergadas para Fases Posteriores)
+* Multiusuario colaborativo y sincronización en tiempo real vía WebSockets.
+* Geolocalización por GPS.
+* Pasarelas de pago y facturación electrónica.
+
+---
+
+## 2. Arquitectura y Stack Tecnológico
+[ App Móvil (Expo / React Native) ]
+├── UI & Gestos: react-native-svg + react-native-gesture-handler
+├── Motor Offline: expo-sqlite (Next API)
+├── Estilos: NativeWind (Tailwind CSS)
+└── Métricas: react-native-gifted-charts
+│ (Sync HTTP / JSON cuando hay red)
+▼
+[ Backend (Node.js) ]
+├── Framework: Fastify / Express + TypeScript
+├── ORM: TypeORM
+└── Base de Datos: PostgreSQL 15+ (con soporte UUID)
+
+---
+
+## 3. Modelo de Datos Relacional (PostgreSQL)
+
+```sql
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+CREATE TYPE unit_type_enum AS ENUM ('KG', 'BOLSA', 'CAJON', 'ATADO', 'DOCENA', 'UNIDAD');
+CREATE TYPE session_status_enum AS ENUM ('PLANNING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED');
+
+CREATE TABLE venues (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(150) NOT NULL,
+    description TEXT,
+    layout_svg TEXT NOT NULL,
+    canvas_width NUMERIC(10, 2) NOT NULL DEFAULT 1000.00,
+    canvas_height NUMERIC(10, 2) NOT NULL DEFAULT 1000.00,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE products (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(100) NOT NULL UNIQUE,
+    emoji VARCHAR(10) NOT NULL,
+    category VARCHAR(50) NOT NULL DEFAULT 'GENERAL',
+    default_unit unit_type_enum NOT NULL DEFAULT 'KG',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE shopping_sessions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    venue_id UUID NOT NULL REFERENCES venues(id) ON DELETE RESTRICT,
+    title VARCHAR(150),
+    status session_status_enum NOT NULL DEFAULT 'PLANNING',
+    started_at TIMESTAMP WITH TIME ZONE,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    total_spent NUMERIC(12, 2) DEFAULT 0.00,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE shopping_list_items (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    session_id UUID NOT NULL REFERENCES shopping_sessions(id) ON DELETE CASCADE,
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    target_quantity NUMERIC(10, 2) NOT NULL DEFAULT 1.00,
+    unit unit_type_enum NOT NULL DEFAULT 'KG',
+    is_completed BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_session_product UNIQUE (session_id, product_id)
+);
+
+CREATE TABLE price_spottings (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    session_id UUID NOT NULL REFERENCES shopping_sessions(id) ON DELETE CASCADE,
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    price NUMERIC(12, 2) NOT NULL,
+    quantity NUMERIC(10, 2) NOT NULL DEFAULT 1.00,
+    unit unit_type_enum NOT NULL DEFAULT 'KG',
+    coord_x NUMERIC(10, 4) NOT NULL,
+    coord_y NUMERIC(10, 4) NOT NULL,
+    spotting_time TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    notes VARCHAR(255),
+    is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE purchases (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    session_id UUID NOT NULL REFERENCES shopping_sessions(id) ON DELETE CASCADE,
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    spotting_id UUID REFERENCES price_spottings(id) ON DELETE SET NULL,
+    unit_price NUMERIC(12, 2) NOT NULL,
+    quantity NUMERIC(10, 2) NOT NULL,
+    unit unit_type_enum NOT NULL DEFAULT 'KG',
+    total_paid NUMERIC(12, 2) GENERATED ALWAYS AS (unit_price * quantity) STORED,
+    purchased_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_spottings_session_visible ON price_spottings(session_id, is_visible);
+CREATE INDEX idx_spottings_product_time ON price_spottings(product_id, spotting_time);
+CREATE INDEX idx_purchases_session ON purchases(session_id);
+CREATE INDEX idx_purchases_product_history ON purchases(product_id, purchased_at);
+
+4. Estructura del Repositorio
+mercado-app/
+├── backend/
+│   ├── src/
+│   │   ├── config/           # Variables de entorno y DataSource de TypeORM
+│   │   ├── entities/         # Modelos TypeORM (Venue, Product, Session, Pin, Purchase)
+│   │   ├── modules/
+│   │   │   ├── analytics/    # Consultas de KPIs y variaciones de precio
+│   │   │   ├── products/     # CRUD de catálogo maestro
+│   │   │   └── sessions/     # Recepción y consolidación de runs
+│   │   └── server.ts
+│   ├── package.json
+│   └── tsconfig.json
+│
+└── mobile/
+    ├── assets/
+    │   └── maps/             # Archivos SVG base del mercado
+    ├── src/
+    │   ├── components/
+    │   │   ├── keypad/       # CustomNumberPad (0-9, 00, 000, Del)
+    │   │   ├── map/          # MapCanvas (SVG, Pan, Zoom, Pines interactivos)
+    │   │   └── product/      # ProductGridPicker (selector táctil rápido)
+    │   ├── database/         # SQLite local (tablas, migraciones y DAOs)
+    │   ├── hooks/            # useMapGestures, useOfflineStorage
+    │   ├── screens/
+    │   │   ├── AnalyticsScreen.tsx     # Dashboard de variaciones y métricas
+    │   │   ├── RunActiveScreen.tsx     # Pantalla táctil del plano en vivo
+    │   │   ├── ShoppingListScreen.tsx  # Checklist de compras previas
+    │   │   └── SummaryScreen.tsx       # Resumen de gastos y compras realizadas
+    │   └── services/         # SyncService (envío a Node.js al recuperar red)
+    ├── app.json
+    └── package.json
+
+5. Plan de Ejecución 
+
+Sprint,Enfoque Principal,Entregables Clave
+Sprint 1,Core Móvil Offline,"Setup de Expo + SQLite, navegación de plano SVG con gestos (Pan & Zoom), Bottom Sheet de carga rápida (< 4s) con teclado personalizado."
+Sprint 2,Flujo Completo de Jornada,"Checklist previo, renderizado dinámico de pines, acción ""Marcar como comprado"" con ocultamiento reactivo de pines redundantes y pantalla de resumen de gastos."
+Sprint 3,Backend y Persistencia,"Servidor Node.js + TypeORM + PostgreSQL, endpoints REST y servicio de sincronización idempotente desde SQLite local hacia la nube."
+Sprint 4,KPIs y Métricas Visuales,"Consultas agregadas de dispersión de precios, gráficos históricos con react-native-gifted-charts y análisis de estacionalidad."
+
+---
+
+## Guía Técnica sobre Expo: De Prototipo a Tiendas Oficiales
+
+### ¿Qué es exactamente Expo?
+Expo es el estándar oficial recomendado por el equipo central de React Native. No es un lenguaje nuevo ni una versión recortada: es un framework completo y un conjunto de herramientas alrededor de React Native que elimina la necesidad de configurar manualmente proyectos nativos en Xcode (Objective-C/Swift) y Android Studio (Java/Kotlin) en las etapas iniciales y medias de desarrollo.
+
+### ¿Sirve solo para prototipado o también para la app final?
+**Sirve directamente para la aplicación final de producción.** Aplicaciones de escala masiva como Brex, Coinbase, Reddit o PlayStation App utilizan partes fundamentales de la infraestructura de Expo y React Native.
+
+Históricamente (hace años), existía una limitación conocida como *Expo Managed Workflow* donde si necesitabas una librería nativa incompatible quedabas bloqueado. Eso cambió por completo con la arquitectura moderna de Expo:
+* **Prebuild (`npx expo prebuild`):** Si en cualquier momento necesitás modificar código en Android o iOS, Expo genera las carpetas nativas `/android` e `/ios` automáticamente bajo demanda.
+* **Expo Dev Client:** Reemplaza el visor básico de Expo Go por una versión de desarrollo propia de tu app, lo que te permite compilar con cualquier módulo nativo personalizado sin restricciones.
+
+### ¿Se puede subir a Google Play Store y Apple App Store con Expo?
+**Sí, de manera nativa y directa.** Expo no genera una "web empaquetada" (como hacían PhoneGap o Cordova); compila binarios nativos reales:
+* Para Android genera archivos `.aab` (Android App Bundle), que es el formato exigido por Google Play.
+* Para iOS genera archivos `.ipa` (iOS App Store Package), listos para Apple App Store y TestFlight.
+
+### ¿Cómo se distribuye y publica usando EAS (Expo Application Services)?
+Expo cuenta con un conjunto de herramientas CLI gratuitas en sus niveles base llamado **EAS**:
+
+1. **Compilación en la nube (`eas build`):**
+   * Podés compilar tu aplicación para iOS sin necesidad de tener una computadora Mac física. El servicio de Expo levanta una instancia de macOS en sus servidores, compila tu código y te devuelve el `.ipa` firmado.
+   * Lo mismo ocurre con Android, liberando a tu máquina de procesar Gradle localmente.
+2. **Subida automatizada (`eas submit`):**
+   * Con un solo comando (`eas submit -p android` o `eas submit -p ios`), Expo se conecta a las APIs de Google Play Console y Apple App Store Connect y envía la versión directamente a los canales de prueba (Internal Testing en Google Play o TestFlight en Apple) o a producción.
+3. **Distribución interna entre conocidos:**
+   * Para probar con tu papá y tu cuñado antes de publicar en tiendas, podés ejecutar `eas build --profile preview`. Esto genera un archivo `.apk` instalable directamente en teléfonos Android vía link o código QR sin pasar por revisiones de Google, y un perfil Ad-Hoc/TestFlight para iOS.
+
+<ElicitationsGroup message="¿Por cuál de estos pasos prácticos preferís continuar?">
+  <Elicitation label="Configurar el proyecto inicial de Expo con SQLite y TypeScript" query="Dame los comandos exactos y la configuración inicial de archivos para inicializar el proyecto móvil con Expo, TypeScript y expo-sqlite."/>
+  <Elicitation label="Construir las entidades de TypeORM para el backend" query="Escribí los archivos TypeScript de las entidades de TypeORM para el backend de Node.js basados en el esquema SQL definido."/>
+  <Elicitation label="Diseñar el componente del teclado numérico ágil en React Native" query="Escribí el componente de React Native para el teclado numérico de carga rápida con botones 0-9, 00, 000 y borrar."/>
+</ElicitationsGroup>
+
+Tambien estaba pensado en hacer una api aparte que a app consuma y que el servidor y la bbdd este en un docker creado por mi(estoy por poner un rack o algo un poco más chico en mi casa para empezar a tener mi propia nube y tener mis servicios alli, aparte de practicar ciberseguridad) o en algun claud
+
+La clave para la migración futura:
+
+El proyecto va a tener una sola variable API_BASE_URL en la app. Cuando el rack esté listo:
+
+Copiás el docker-compose.yml al rack
+Exportás la DB con pg_dump y la importás en el nuevo servidor
+Cambiás esa URL en la app → listo, migración completa
+
+Nada de reescribir código.
